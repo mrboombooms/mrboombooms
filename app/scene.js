@@ -52,11 +52,17 @@ class Stage {
   }
   fit(reset) {
     const { a, b, c, d, h } = this.bounds(), g = this.goal;
-    if (reset) { g.yaw = .5; g.pitch = this.data.single ? .74 : .92; g.x = (a + c) / 2; g.z = (b + d) / 2; g.y = this.data.single ? h * .32 : 0; }
+    // A long house on a wide screen reads better side on, street end to the left.
+    if (reset) { g.yaw = !this.data.single && (d - b) > (c - a) * 1.3 && this.cam.aspect > 1.05 ? 1.25 : .5; g.pitch = this.data.single ? .74 : .92; g.x = (a + c) / 2; g.z = (b + d) / 2; g.y = this.data.single ? h * .32 : 0; }
     if (!reset && this.moved) return;
-    const rad = Math.hypot(c - a, d - b, h * .8) / 2, f = this.cam.fov * Math.PI / 360;
-    const half = Math.min(f, Math.atan(Math.tan(f) * this.cam.aspect));
-    g.dist = rad / Math.sin(half) * (this.data.single ? .98 : 1.1); this.moved = false;
+    // Back off until every corner of the box is on screen.
+    const tv = Math.tan(this.cam.fov * Math.PI / 360), th = tv * this.cam.aspect, sy = Math.sin(g.yaw), cy = Math.cos(g.yaw), sp = Math.sin(g.pitch), cp = Math.cos(g.pitch), top = this.data.single ? h : Math.min(h, 1.5);
+    let need = 2;
+    for (const x of [a, c]) for (const y of [0, top]) for (const z of [b, d]) {
+      const X = x - g.x, Y = y - g.y, Z = z - g.z, near = X * sy * cp + Y * sp + Z * cy * cp;
+      need = Math.max(need, near + Math.abs(X * cy - Z * sy) / th, near + Math.abs(-X * sy * sp + Y * cp - Z * cy * sp) / tv);
+    }
+    g.dist = need * 1.05; this.moved = false;
     if (this.calm || !this.started) { Object.assign(this.view, g); this.started = true; }
     this.ask();
   }
@@ -103,30 +109,37 @@ class Stage {
     const g = new THREE.Group(), W = room.w / 100, D = room.d / 100, H = room.h / 100, T = .06, single = this.data.single;
     if (!single) g.position.set((room.x || 0) / 100, 0, (room.z || 0) / 100);
     this.root.add(g);
-    const slab = this.box(g, W + T * 2, .14, D + T * 2, W / 2, -.15, D / 2, '#ffffff'); slab.castShadow = false;
-    const fl = new THREE.Mesh(new THREE.PlaneGeometry(W, D), new THREE.MeshStandardMaterial({ roughness: .9, map: this.floorTexture(room.floor, room.floorColor || '#d9b48a', W, D) }));
-    fl.rotation.x = -Math.PI / 2; fl.position.set(W / 2, .002, D / 2); fl.receiveShadow = true; g.add(fl);
-    fl.userData.ref = { type: 'room', id: room.id, group: g }; this.refs.push(fl);
+    const bands = floorBands(room), main = bands.reduce((a, b) => b.w * b.d > a.w * a.d ? b : a, bands[0] || { x: 0, z: 0, w: room.w, d: room.d });
+    const floorMat = new THREE.MeshStandardMaterial({ roughness: .9, map: this.floorTexture(room.floor, room.floorColor || '#d9b48a', W, D) });
+    for (const b of bands) {
+      const w = b.w / 100, d = b.d / 100, cx = b.x / 100 + w / 2, cz = b.z / 100 + d / 2;
+      const slab = this.box(g, w + T * 2, .14, d + T * 2, cx, -.15, cz, '#ffffff'); slab.castShadow = false;
+      const geo = new THREE.PlaneGeometry(w, d), uv = geo.attributes.uv; // one pattern across the whole room, however many pieces
+      for (let k = 0; k < uv.count; k++) uv.setXY(k, (b.x / 100 + uv.getX(k) * w) / W, 1 - (b.z / 100 + (1 - uv.getY(k)) * d) / D);
+      const fl = new THREE.Mesh(geo, floorMat); fl.rotation.x = -Math.PI / 2; fl.position.set(cx, .002, cz); fl.receiveShadow = true; g.add(fl);
+      fl.userData.ref = { type: 'room', id: room.id, group: g }; this.refs.push(fl);
+    }
 
     const wallH = single ? H : Math.min(H, 1.5);
-    for (const wall of ['back', 'front', 'left', 'right']) {
-      const flat = wall === 'back' || wall === 'front', L = flat ? W : D, wg = new THREE.Group(), low = new THREE.Group();
+    for (const wall of ['back', 'front', 'left', 'right']) for (const [k, run, runs] of wallRuns(room, wall).map((r, k, all) => [k, r, all])) {
+      const flat = wall === 'back' || wall === 'front', A = run.a / 100, B = run.b / 100, P = run.p / 100, wg = new THREE.Group(), low = new THREE.Group();
       const put = (grp, a, b, y0, y1, col, o, thick = T) => {
         if (b - a < .01 || y1 - y0 < .01) return;
-        const m = flat ? this.box(grp, b - a, y1 - y0, thick, (a + b) / 2, y0, wall === 'back' ? -T / 2 : D + T / 2, col, o)
-                       : this.box(grp, thick, y1 - y0, b - a, wall === 'left' ? -T / 2 : W + T / 2, y0, (a + b) / 2, col, o);
+        const m = flat ? this.box(grp, b - a, y1 - y0, thick, (a + b) / 2, y0, wall === 'back' ? P - T / 2 : P + T / 2, col, o)
+                       : this.box(grp, thick, y1 - y0, b - a, wall === 'left' ? P - T / 2 : P + T / 2, y0, (a + b) / 2, col, o);
         m.castShadow = false; return m;
       };
       const col = room.wallColor || '#f6f2ea';
-      const holes = (room.openings || []).filter(o => o.wall === wall).map(o => {
-        const a = Math.max(0, o.at / 100), b = Math.min(L, (o.at + o.width) / 100), door = o.type === 'door';
-        return { a, b, door, y0: door ? 0 : Math.min((o.sill ?? 90) / 100, wallH - .1), y1: Math.min(door ? 2.05 : ((o.sill ?? 90) + (o.height || 110)) / 100, H - .05) };
+      const holes = (room.openings || []).filter(o => { const m = o.at + o.width / 2; return o.wall === wall && m >= run.a && m <= run.b; }).map(o => {
+        const a = Math.max(A, o.at / 100), b = Math.min(B, (o.at + o.width) / 100), door = o.type !== 'window', gap = o.type === 'open';
+        return { a, b, door, gap, y0: door ? 0 : Math.min((o.sill ?? 90) / 100, wallH - .1), y1: gap ? H : Math.min(door ? 2.05 : ((o.sill ?? 90) + (o.height || 110)) / 100, H - .05) };
       }).filter(o => o.b > o.a).sort((p, q) => p.a - q.a);
-      let x = flat ? -T : 0; const end = flat ? L + T : L;
+      const deeper = q => !q || (wall === 'back' ? q.p > run.p : q.p < run.p); // outside corners get filled, inside ones don't
+      let x = flat && deeper(runs[k - 1]) ? A - T : A; const end = flat && deeper(runs[k + 1]) ? B + T : B;
       for (const o of holes) {
         put(wg, x, o.a, 0, wallH, col); put(wg, o.a, o.b, 0, o.y0, col); put(wg, o.a, o.b, o.y1, wallH, col);
         const top = Math.min(o.y1, wallH), fr = '#ffffff';
-        if (o.door) { put(wg, o.a, o.a + .04, 0, top, fr, {}, T * 1.5); put(wg, o.b - .04, o.b, 0, top, fr, {}, T * 1.5); }
+        if (o.gap) { /* nothing there */ } else if (o.door) { put(wg, o.a, o.a + .04, 0, top, fr, {}, T * 1.5); put(wg, o.b - .04, o.b, 0, top, fr, {}, T * 1.5); }
         else {
           put(wg, o.a, o.b, o.y0, top, '#a9d6f5', { transparent: true, opacity: .55, roughness: .2 }, .015);
           put(wg, o.a, o.b, o.y0, o.y0 + .05, fr, {}, T * 1.8); put(wg, (o.a + o.b) / 2 - .015, (o.a + o.b) / 2 + .015, o.y0, top, fr, {}, T * .8);
@@ -137,7 +150,7 @@ class Stage {
       put(wg, x, end, 0, wallH, col); put(low, x, end, 0, .07, col);
       g.add(wg, low);
       const n = { back: [0, -1], front: [0, 1], left: [-1, 0], right: [1, 0] }[wall];
-      this.walls.push({ wg, low, n, px: g.position.x + (wall === 'right' ? W : 0), pz: g.position.z + (wall === 'front' ? D : 0) });
+      this.walls.push({ wg, low, n, px: g.position.x + (flat ? 0 : P), pz: g.position.z + (flat ? P : 0) });
     }
 
     for (const i of items) {
@@ -159,7 +172,7 @@ class Stage {
       const ref = { type: 'stuff', id: s.id, room }; o.traverse(m => { if (m.isMesh) { m.userData.ref = ref; this.refs.push(m); } });
       if (hot) this.labels.push({ obj: o, y: .32, text: s.name, cls: 'hot' });
     }
-    if (!single) this.labels.push({ obj: g, x: W / 2, y: .1, z: D / 2, text: room.name, sub: this.data.sub?.(room), cls: 'room' + (this.data.selected === room.id ? ' on' : ''), id: room.id });
+    if (!single) this.labels.push({ obj: g, x: (main.x + main.w / 2) / 100, y: .1, z: (main.z + main.d / 2) / 100, text: room.name, size: main.w * main.d, sub: this.data.sub?.(room), cls: 'room' + (this.data.selected === room.id ? ' on' : ''), id: room.id });
   }
 
   makeItem(i) {
@@ -244,6 +257,7 @@ class Stage {
   }
 
   drawLabels() {
+    this.labels.sort((a, b) => (b.size || 0) - (a.size || 0));
     this.labelBox.replaceChildren(...this.labels.map(l => {
       const e = l.el = document.createElement(l.id ? 'button' : 'span'); e.className = 'tag ' + l.cls; e.textContent = l.text;
       if (l.sub) { const s = document.createElement('small'); s.textContent = l.sub; e.append(s); }
@@ -262,9 +276,11 @@ class Stage {
     for (const w of this.walls || []) { const out = (c.position.x - w.px) * w.n[0] + (c.position.z - w.pz) * w.n[1] > 0; w.wg.visible = !out; w.low.visible = out; }
     this.renderer.render(this.scene, c);
     const W = this.canvas.clientWidth, H = this.canvas.clientHeight, p = new THREE.Vector3();
+    const shown = [];
     for (const l of this.labels) {
       p.set(l.x || 0, l.y, l.z || 0); l.obj.localToWorld(p); p.project(c);
-      l.el.style.transform = `translate(${((p.x + 1) / 2 * W).toFixed(1)}px,${((1 - p.y) / 2 * H).toFixed(1)}px) translate(-50%,-50%)`;
+      const X = (p.x + 1) / 2 * W, Y = (1 - p.y) / 2 * H; l.el.style.transform = `translate(${X.toFixed(1)}px,${Y.toFixed(1)}px) translate(-50%,-50%)`;
+      if (l.id) { l.bw ||= l.el.offsetWidth; l.bh ||= l.el.offsetHeight; const hit = shown.some(q => Math.abs(q.X - X) < (q.w + l.bw) / 2 + 2 && Math.abs(q.Y - Y) < (q.h + l.bh) / 2 + 2); l.el.style.visibility = hit ? 'hidden' : ''; if (!hit) shown.push({ X, Y, w: l.bw, h: l.bh }); } // big rooms keep their names when it gets tight
     }
     if (busy) this.ask();
   }
@@ -284,7 +300,7 @@ class Stage {
       el.setPointerCapture(e.pointerId); P.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (P.size === 1) {
         start = { x: e.clientX, y: e.clientY, far: 0, ref: this.hit(e) }; const r = start.ref, f = this.hit(e, true); drag = null;
-        if (f && r?.type === 'item' && this.data.editable && this.data.selected === r.id) drag = { r, dx: r.item.x / 100 - f.x, dz: r.item.z / 100 - f.z };
+        if (f && r?.type === 'item' && this.data.editable && this.data.selected === r.id && !r.item.fixed) drag = { r, dx: r.item.x / 100 - f.x, dz: r.item.z / 100 - f.z };
         if (f && this.data.arrange && r) { const o = this.data.rooms.find(q => q.room.id === (r.type === 'room' ? r.id : r.room.id)), grp = this.refs.find(m => m.userData.ref.type === 'room' && m.userData.ref.id === o.room.id).userData.ref.group; drag = { room: o.room, grp, dx: grp.position.x - f.x, dz: grp.position.z - f.z }; }
       } else { drag = null; pinch = null; }
     });

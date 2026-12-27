@@ -34,6 +34,37 @@ const KINDS = {
 };
 const kindOf = i => KINDS[i.kind] || KINDS.box;
 
+// Rooms that aren't plain rectangles list the corners that are missing in room.voids: [{x,z,w,d}].
+// Every void sits in a corner of the box, so each side still has exactly one wall at any point along it.
+const voids = room => room.voids || [];
+const inVoid = (room, x, z) => voids(room).some(v => x > v.x && x < v.x + v.w && z > v.z && z < v.z + v.d);
+const voidShape = v => [[v.x, v.z], [v.x + v.w, v.z], [v.x + v.w, v.z + v.d], [v.x, v.z + v.d]];
+const floorArea = room => (room.w * room.d - voids(room).reduce((s, v) => s + v.w * v.d, 0)) / 1e4;
+// How far across the room a wall stands at `t` along it: z for back and front walls, x for left and right.
+function wallAt(room, wall, t) {
+  let p = wall === 'front' ? room.d : wall === 'right' ? room.w : 0;
+  for (const v of voids(room)) {
+    const flat = wall === 'back' || wall === 'front'; if (flat ? t <= v.x || t >= v.x + v.w : t <= v.z || t >= v.z + v.d) continue;
+    if (wall === 'back' && v.z <= 0) p = Math.max(p, v.z + v.d);
+    if (wall === 'front' && v.z + v.d >= room.d) p = Math.min(p, v.z);
+    if (wall === 'left' && v.x <= 0) p = Math.max(p, v.x + v.w);
+    if (wall === 'right' && v.x + v.w >= room.w) p = Math.min(p, v.x);
+  }
+  return p;
+}
+// The straight pieces a wall is made of: from a to b along it, standing at p.
+function wallRuns(room, wall) {
+  const flat = wall === 'back' || wall === 'front', L = flat ? room.w : room.d, out = [];
+  const cuts = [...new Set([0, L, ...voids(room).flatMap(v => flat ? [v.x, v.x + v.w] : [v.z, v.z + v.d])])].filter(c => c >= 0 && c <= L).sort((a, b) => a - b);
+  for (let k = 1; k < cuts.length; k++) { const p = wallAt(room, wall, (cuts[k - 1] + cuts[k]) / 2), last = out[out.length - 1]; if (last?.p === p) last.b = cuts[k]; else out.push({ a: cuts[k - 1], b: cuts[k], p }); }
+  return out;
+}
+// The floor as rectangles, front to back.
+function floorBands(room) {
+  const cuts = [...new Set([0, room.d, ...voids(room).flatMap(v => [v.z, v.z + v.d])])].filter(c => c >= 0 && c <= room.d).sort((a, b) => a - b);
+  return cuts.slice(1).map((z1, k) => { const z = cuts[k], m = (z + z1) / 2, x = wallAt(room, 'left', m); return { x, z, w: wallAt(room, 'right', m) - x, d: z1 - z }; }).filter(b => b.w > 0);
+}
+
 // Half extents of the rotated footprint, for keeping a piece inside the walls.
 function halfExtents(i) {
   const a = (i.rot || 0) * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
@@ -41,7 +72,14 @@ function halfExtents(i) {
 }
 function keepInside(room, i) {
   const h = halfExtents(i), cl = (v, half, max) => half * 2 >= max ? max / 2 : Math.min(max - half, Math.max(half, v));
-  return { x: Math.round(cl(i.x, h.x, room.w)), z: Math.round(cl(i.z, h.z, room.d)) };
+  let x = cl(i.x, h.x, room.w), z = cl(i.z, h.z, room.d);
+  for (const v of voids(room)) { // slide it out of a missing corner by the shorter way
+    const nx = v.x <= 0 ? v.x + v.w + h.x : v.x - h.x, nz = v.z <= 0 ? v.z + v.d + h.z : v.z - h.z;
+    if (x + h.x <= v.x + 1 || x - h.x >= v.x + v.w - 1 || z + h.z <= v.z + 1 || z - h.z >= v.z + v.d - 1) continue;
+    const okX = nx - h.x >= 0 && nx + h.x <= room.w, okZ = nz - h.z >= 0 && nz + h.z <= room.d;
+    if (okX && (!okZ || Math.abs(nx - x) <= Math.abs(nz - z))) x = nx; else if (okZ) z = nz;
+  }
+  return { x: Math.round(x), z: Math.round(z) };
 }
 // Corners of a w by d rectangle centred on the piece, moved forward by `fwd`.
 function corners(i, w = i.w, d = i.d, fwd = 0) {
@@ -71,21 +109,20 @@ const onFloor = i => !kindOf(i).flat && (i.y || 0) < 30;
 
 // The clear patch of floor a door needs, as a polygon.
 function doorZone(room, o, deep = 80) {
-  const a = o.at, b = o.at + o.width;
-  if (o.wall === 'back')  return [[a, 0], [b, 0], [b, deep], [a, deep]];
-  if (o.wall === 'front') return [[a, room.d - deep], [b, room.d - deep], [b, room.d], [a, room.d]];
-  if (o.wall === 'left')  return [[0, a], [deep, a], [deep, b], [0, b]];
-  return [[room.w - deep, a], [room.w, a], [room.w, b], [room.w - deep, b]];
+  const a = o.at, b = o.at + o.width, p = wallAt(room, o.wall, (a + b) / 2), q = o.wall === 'back' || o.wall === 'left' ? p + deep : p - deep, lo = Math.min(p, q), hi = Math.max(p, q);
+  return o.wall === 'back' || o.wall === 'front' ? [[a, lo], [b, lo], [b, hi], [a, hi]] : [[lo, a], [hi, a], [hi, b], [lo, b]];
 }
 
 // Everything worth knowing about a layout: free floor, and plain-English problems.
 function checkLayout(room, items) {
   const issues = [], solid = items.filter(onFloor), nm = i => i.name || kindOf(i).name;
-  const add = (text, ...ids) => issues.push({ text, ids });
+  const built = new Set(items.filter(i => i.fixed).map(i => i.id));
+  const add = (text, ...ids) => { if (!ids.every(id => built.has(id))) issues.push({ text, ids }); }; // built-in things are where they are
   for (const i of items) {
     const h = halfExtents(i);
     if (h.x * 2 > room.w + 2 || h.z * 2 > room.d + 2) add(`${nm(i)} is too big for this room that way round`, i.id);
     else if (i.x - h.x < -3 || i.x + h.x > room.w + 3 || i.z - h.z < -3 || i.z + h.z > room.d + 3) add(`${nm(i)} goes through a wall`, i.id);
+    else if (!kindOf(i).flat && voids(room).some(v => overlap(corners(i), voidShape(v)) > 3)) add(`${nm(i)} goes through a wall`, i.id);
     if ((i.y || 0) + i.h > room.h + 2) add(`${nm(i)} is taller than the ceiling`, i.id);
   }
   for (let a = 0; a < items.length; a++) for (let b = a + 1; b < items.length; b++) {
@@ -96,29 +133,30 @@ function checkLayout(room, items) {
     const tuck = [p, q].some(i => i.kind === 'chair') && [p, q].some(i => i.kind === 'desk' || i.kind === 'table');
     if (!tuck && overlap(corners(p), corners(q)) > 5) add(`${nm(p)} and ${nm(q)} overlap`, p.id, q.id);
   }
-  const doors = (room.openings || []).filter(o => o.type === 'door');
+  const ways = (room.openings || []).filter(o => o.type !== 'window'), doors = ways.filter(o => o.type === 'door' || o.width <= 120);
   for (const o of doors) for (const i of solid)
     if (overlap(corners(i), doorZone(room, o, Math.min(80, o.width))) > 8) add(`${nm(i)} is in the way of the door`, i.id);
   for (const i of solid) {
     const f = kindOf(i).front;
     if (!f) continue;
     const zone = corners(i, i.w * .9, f, i.d / 2 + f / 2);
-    const inRoom = zone.every(([x, z]) => x > -8 && z > -8 && x < room.w + 8 && z < room.d + 8);
+    const inRoom = zone.every(([x, z]) => x > -8 && z > -8 && x < room.w + 8 && z < room.d + 8) && !voids(room).some(v => overlap(zone, voidShape(v)) > 8);
     const by = solid.find(j => j !== i && j.kind !== 'chair' && !kindOf(j).loose && overlap(zone, corners(j)) > 12);
     if (!inRoom) add(`${nm(i)} is too close to a wall to use`, i.id);
     else if (by) add(`${nm(by)} blocks the front of ${nm(i)}`, by.id, i.id);
   }
   // Walk the floor on a 10 cm grid as a 50 cm wide person coming in from the door.
   const G = 10, nx = Math.ceil(room.w / G), nz = Math.ceil(room.d / G);
-  let free = 0; const walk = new Uint8Array(nx * nz);
+  let free = 0, floor = 0; const walk = new Uint8Array(nx * nz);
   for (let x = 0; x < nx; x++) for (let z = 0; z < nz; z++) {
     const X = (x + .5) * G, Z = (z + .5) * G;
-    if (!solid.some(i => pointIn(i, X, Z))) free++;
+    if (inVoid(room, X, Z)) continue;
+    floor++; if (!solid.some(i => pointIn(i, X, Z))) free++;
     if (!solid.some(i => !kindOf(i).loose && i.kind !== 'chair' && pointIn(i, X, Z, 22))) walk[x + z * nx] = 1;
   }
-  if (doors.length) {
+  if (ways.length) {
     const seen = new Uint8Array(nx * nz), queue = [];
-    for (const o of doors) {
+    for (const o of ways) {
       const zone = doorZone(room, o, 60), xs = zone.map(p => p[0]), zs = zone.map(p => p[1]);
       for (let x = 0; x < nx; x++) for (let z = 0; z < nz; z++) {
         const X = (x + .5) * G, Z = (z + .5) * G, k = x + z * nx;
@@ -138,5 +176,5 @@ function checkLayout(room, items) {
       if (!ok) add(`You can't easily walk from the door to ${nm(i)}`, i.id);
     }
   }
-  return { free: Math.round(free / (nx * nz) * 100), issues, area: room.w * room.d / 1e4 };
+  return { free: Math.round(free / (floor || 1) * 100), issues, area: floorArea(room) };
 }
