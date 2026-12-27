@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>House reset</title>
+<meta name="claude:search" content="A 3D doll's house of a real home that you build from photos. Photograph a room and Claude maps the furniture, lists the loose things and where they go, and turns the mess into short jobs shown one at a time. Rearrange furniture in 3D, check what fits, track vacuuming and bed sheets, and plan up to a guest's arrival. A home organiser, cleaning planner and room layout planner on a periwinkle and yellow ground.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Gabarito:wght@600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <claude-header id="top"><button id="home" data-act="tab" data-v="now">House reset</button><button id="count" data-act="tab" data-v="plan" hidden></button></claude-header>
+  <section id="stage" aria-label="3D view">
+    <canvas id="gl" tabindex="0" aria-label="3D model of the house. Drag to turn, pinch or scroll to zoom, arrow keys to turn."></canvas>
+    <div id="labels"></div>
+    <div id="hud"></div>
+  </section>
+  <main id="panel"><p class="load">Opening your house…</p></main>
+  <nav id="tabs" aria-label="Sections"></nav>
+</div>
+<dialog id="sheet"></dialog>
+<div id="toast" role="status" hidden></div>
+<input id="pick" type="file" accept="image/*" multiple hidden>
+<script src="three.min.js"></script>
+<script src="layout.js"></script>
+<script src="scene.js"></script>
+<script src="store.js"></script>
+<script src="ai.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+# House photos and exports must never land in this public repository
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.HEIC
+data/
+photos/
+.env
